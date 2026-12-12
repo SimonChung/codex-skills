@@ -7,6 +7,7 @@ Windows 與 Mac 共用的私人 Codex 自訂技能儲存庫：[SimonChung/codex-
 | `calm-app-ui` | 清雅多語 App 介面設計與檢視，涵蓋長譯文、大字級及從右到左的排版 |
 | `eisenhower-project-planning` | 專案、模組與子功能的優先序及實作狀態規劃 |
 | `pdf-to-markdown` | 使用 Microsoft MarkItDown 轉換 PDF |
+| `requirements-check` | 比對新舊需求，找出矛盾、規則缺口和待決策事項。啟用時自動檢查與補裝 Lean、Mathlib 和 Z3 |
 | `word-to-markdown` | 使用 Microsoft MarkItDown 轉換 Word DOCX |
 | `sbom-security-check` | SBOM、依賴漏洞及交付安全檢查 |
 
@@ -83,6 +84,8 @@ git push origin main
 ## 技能檔案與執行環境
 
 技能同步不會安裝轉檔引擎、Docker、MCP、雲端服務、憑證或整份 Codex 設定。PDF／Word 技能仍依各自 `SKILL.md` 尋找 Codex bundled Python 及 MarkItDown；缺少工具時須依該環境安裝或回報。
+
+需求檢查技能在使用時才檢查 Elan、Lean 4、Lake、Mathlib、Z3 命令列及 Python 介面。第一次缺件時可能下載數 GB。可用 `python skills/requirements-check/scripts/ensure_tools.py` 單獨檢查，補裝與驗證方式見[需求檢查環境](skills/requirements-check/references/environment.md)。
 
 Mac 上若 Codex 內建 Python 缺少 MarkItDown，可用同一個 Python 建立技能專用的隔離環境。建立方式、兩份實檔的轉換測試與 SBOM 重跑命令見[驗證環境說明](security/README.md#macos)。兩個技能的命令以該環境的 Python 執行。SBOM 的 Go／Node／Docker 參考文件使用 Windows PowerShell 範例，實際命令依被檢查專案的平台調整。
 

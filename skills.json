@@ -4,6 +4,7 @@
     "calm-app-ui",
     "eisenhower-project-planning",
     "pdf-to-markdown",
+    "requirements-check",
     "sbom-security-check",
     "word-to-markdown"
   ]

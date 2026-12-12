@@ -21,6 +21,25 @@ python -m venv .work/validation-venv
 .work/validation-venv/Scripts/python.exe scripts/verify_sbom.py
 ```
 
+### 需求一致性檢查的外部工具
+
+[`requirements-check`](../skills/requirements-check/references/environment.md) 的 Z3 專用虛擬環境另外驗證，不混入上述 31 個套件。自動補裝時使用 [PyPI 二進位檔版本與雜湊](../skills/requirements-check/references/z3-requirements.txt)。若已有可用的 Z3，直接沿用並以實際版本為準。重跑專用環境的 SBOM 時，將下方的 `$z3Python` 指向檢查結果中的 `z3.python`，僅在使用技能專用虛擬環境時匯出完整清單。
+
+```powershell
+$probe = python -X utf8 skills/requirements-check/scripts/ensure_tools.py | ConvertFrom-Json
+$z3Python = $probe.z3.python
+if (!$z3Python) { throw "Z3 unavailable" }
+if ($z3Python -like '*\codex-skills\requirements-check\z3-*\Scripts\python.exe') {
+    & $z3Python -m pip freeze --all --disable-pip-version-check | Set-Content .work/z3-validation.txt -Encoding ascii
+} else {
+    & $z3Python -c "import importlib.metadata as m; print('z3-solver==' + m.version('z3-solver'))" | Set-Content .work/z3-validation.txt -Encoding ascii
+}
+if ($LASTEXITCODE -ne 0) { throw "Z3 inventory failed" }
+.work/validation-venv/Scripts/python.exe scripts/verify_sbom.py --requirements .work/z3-validation.txt
+```
+
+Elan 安裝檔另核對 SHA-256，Lean 與 Lake 核對執行版本，Mathlib 連同相依套件核對本機 Git 提交。Trivy 的 Python 清單不涵蓋這些原生程式、DLL 或 Lake 套件，勿從這份掃描推斷其漏洞狀態。
+
 ### macOS
 
 在儲存庫根目錄執行。驗收時 Codex 內建 Python 3.12.14 缺少 MarkItDown，因此用該 Python 建立獨立的虛擬環境，供兩個轉檔技能共用。請將第一行換成 `load_workspace_dependencies` 傳回的 Python 路徑。首次建立時使用 `-m venv`，之後可直接用同一環境重跑。

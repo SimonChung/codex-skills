@@ -1,0 +1,4 @@
+interface:
+  display_name: "需求一致性檢查"
+  short_description: "比對新舊需求，用具體情境找出矛盾、規則缺口和需要確認的取捨"
+  default_prompt: "請用 $requirements-check 比對這次提議與已確認的需求，找出衝突情境、受影響的規則和可行的取捨。"
