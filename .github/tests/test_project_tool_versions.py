@@ -5,7 +5,8 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
+from urllib.error import HTTPError
 
 SCRIPTS = Path(__file__).resolve().parents[2] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
@@ -254,6 +255,35 @@ class ProviderTests(unittest.TestCase):
         xml = '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/"><item><title>Updated Debian 13: 13.7 released</title><link>https://www.debian.org/News/2026/test</link><dc:date>2026-09-12</dc:date></item></rdf:RDF>'
         with patch.object(monitor, 'read_text', return_value=xml):
             self.assertEqual(monitor.read_releases('debian', None)[0]['version'], '13.7')
+
+    def test_python_503_exhaustion_reports_endpoint_and_fails_workflow(self):
+        summary = Path(self.enterContext(tempfile.TemporaryDirectory())) / 'summary.md'
+        feed = 'https://www.python.org/downloads/feed.rss'
+        errors = [HTTPError(feed + '?token=private', 503, 'Unavailable', {}, None) for _ in range(4)]
+        python = monitor.settings()['python']
+        monitor.read_text.cache_clear()
+        with (
+            patch.object(monitor, 'settings', return_value={'python': python}),
+            patch.object(monitor.core, 'check', return_value={'tool': 'Trivy', 'status': 'not_used'}),
+            patch.object(monitor.core, 'check_go', return_value={'tool': 'Go', 'status': 'no_update'}),
+            patch.object(monitor.core, 'urlopen', side_effect=errors) as fetch,
+            patch.object(monitor.core.time, 'sleep') as sleep,
+            patch.dict('os.environ', {'GITHUB_STEP_SUMMARY': str(summary), 'GH_TOKEN': 'test'}, clear=True),
+            patch('sys.argv', ['check', '--repository', 'example/project', '--publish']),
+            patch('sys.stdout', new_callable=io.StringIO) as out,
+            patch('sys.stderr', new_callable=io.StringIO) as log,
+        ):
+            self.assertEqual(monitor.main(), 1)
+        self.assertEqual([c.args[0].full_url for c in fetch.call_args_list], [feed] * 4)
+        self.assertEqual(sleep.call_args_list, [call(5), call(15), call(30)])
+        report = json.loads(out.getvalue())
+        self.assertEqual(report['status'], 'failed')
+        self.assertEqual(report['tools'][-1], {
+            'tool': 'Python', 'status': 'failed', 'published': False,
+            'error': f'GET {feed}: HTTP 503', 'failed_url': feed, 'http_status': 503, 'attempts': 4,
+        })
+        self.assertIn(out.getvalue().strip(), summary.read_text())
+        self.assertNotIn('private', log.getvalue() + summary.read_text())
 
     def test_security_priority_order_and_one_failure_does_not_hide_others(self):
         writes = []

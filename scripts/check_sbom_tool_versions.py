@@ -7,11 +7,15 @@ import ast
 from datetime import date
 import hashlib
 from html.parser import HTMLParser
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
 import re
 import sys
+import time
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,6 +25,9 @@ SECURITY = re.compile(r'\bCVE-\d{4}-\d+\b|\bGHSA-[a-z0-9-]+\b|security[ -]+(?:up
 IDENTIFIER = re.compile(r'\b(?:CVE-\d{4}-\d+|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4})\b', re.I)
 GO_DOWNLOADS = 'https://go.dev/dl/?mode=json'
 GO_HISTORY = 'https://go.dev/doc/devel/release'
+OSV_QUERY = 'https://api.osv.dev/v1/query'
+RETRY_DELAYS = (5, 15, 30)
+RETRY_STATUSES = {429, 502, 503, 504}
 
 
 def version(value: str) -> tuple[int, int, int]:
@@ -180,9 +187,48 @@ class GoHistory(HTMLParser):
             self.active = None
 
 
+def safe_url(url: str) -> str:
+    parts = urlsplit(url)
+    return parts._replace(netloc=parts.netloc.rsplit('@', 1)[-1], query='', fragment='').geturl()
+
+
+class RequestFailure(OSError):
+    def __init__(self, request: Request, exc: Exception, attempts: int):
+        self.url = safe_url(getattr(exc, 'url', None) or request.full_url)
+        self.code = exc.code if isinstance(exc, HTTPError) else None
+        self.attempts = attempts
+        reason = f'HTTP {self.code}' if self.code else type(exc).__name__
+        super().__init__(f'{request.get_method()} {self.url}: {reason}')
+
+
+def failed_check(tool: str, exc: Exception) -> dict:
+    result = {'tool': tool, 'status': 'failed', 'error': str(exc), 'published': False}
+    if isinstance(exc, RequestFailure):
+        result.update(failed_url=exc.url, attempts=exc.attempts, http_status=exc.code)
+    return result
+
+
+def request_bytes(request: Request):
+    # OSV queries are read-only. Never replay GitHub Issue or comment writes.
+    method = request.get_method()
+    read_only = method == 'GET' or (method == 'POST' and request.full_url == OSV_QUERY)
+    for attempt, delay in enumerate((*RETRY_DELAYS, None), start=1):
+        try:
+            with urlopen(request, timeout=30) as response:
+                return response.read(), response.headers
+        except (OSError, HTTPException) as exc:
+            failure = RequestFailure(request, exc, attempt)
+            if isinstance(exc, HTTPError):
+                exc.close()
+            if not read_only or failure.code not in RETRY_STATUSES or delay is None:
+                raise failure from None
+            print(f'{failure} (retry {attempt}/{len(RETRY_DELAYS)} in {delay}s)', file=sys.stderr, flush=True)
+            time.sleep(delay)
+
+
 def request_text(url: str) -> str:
-    with urlopen(Request(url, headers={'User-Agent': 'codex-skills-tool-version-check'}), timeout=30) as response:
-        return response.read().decode('utf-8')
+    raw, _ = request_bytes(Request(url, headers={'User-Agent': 'codex-skills-tool-version-check'}))
+    return raw.decode('utf-8')
 
 
 def newer_go_releases(current: str) -> list[dict]:
@@ -231,8 +277,8 @@ def request_json(url: str, *, headers: dict | None = None, data: dict | None = N
                       data=None if data is None else json.dumps(data).encode(), method=method)
     if data is not None:
         request.add_header('Content-Type', 'application/json')
-    with urlopen(request, timeout=30) as response:
-        return json.load(response)
+    raw, _ = request_bytes(request)
+    return json.loads(raw)
 
 
 class GitHub:
@@ -296,9 +342,8 @@ def image_digest(release_version: str) -> str:
         'Authorization': 'Bearer ' + token,
         'Accept': 'application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json',
     })
-    with urlopen(request, timeout=30) as response:
-        raw = response.read()
-        digest = response.headers.get('Docker-Content-Digest')
+    raw, headers = request_bytes(request)
+    digest = headers.get('Docker-Content-Digest')
     if digest != 'sha256:' + hashlib.sha256(raw).hexdigest():
         raise ValueError('Registry digest does not match manifest bytes')
     index = json.loads(raw)
@@ -441,7 +486,7 @@ def main() -> int:
             try:
                 item = checker(api, args.repository, args.assignee, publish=args.publish)
             except (OSError, ValueError, KeyError, TypeError) as exc:
-                item = {'tool': name, 'status': 'failed', 'error': str(exc)}
+                item = failed_check(name, exc)
             results.append(item)
         code = int(any(item['status'] == 'failed' for item in results))
         result = {'status': 'failed' if code else 'ok', 'tools': results}

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 from urllib.error import HTTPError
 
 spec = importlib.util.spec_from_file_location('tool_versions', Path(__file__).resolve().parents[2] / 'scripts/check_sbom_tool_versions.py')
@@ -40,6 +40,66 @@ class FakeGitHub:
     def request(self, path, *, data=None, method='GET'):
         self.writes.append((method, path, data))
         return {'html_url': 'https://github.com/example/skills/issues/12'}
+
+
+class RequestTests(unittest.TestCase):
+    def setUp(self):
+        self.sleep = self.enterContext(patch.object(monitor.time, 'sleep'))
+        self.open = self.enterContext(patch.object(monitor, 'urlopen'))
+        self.log = self.enterContext(patch('sys.stderr', new_callable=io.StringIO))
+
+    @staticmethod
+    def response(body):
+        response = io.BytesIO(body)
+        response.headers = {}
+        return response
+
+    def test_read_recovers_on_fourth_attempt_without_logging_credentials(self):
+        url = 'https://user:password@example.org/feed?token=private#secret'
+        errors = [HTTPError(url, code, 'unavailable', {}, None) for code in (502, 503, 504)]
+        self.open.side_effect = [*errors, self.response(b'feed')]
+        self.assertEqual(monitor.request_text(url), 'feed')
+        self.assertEqual(self.sleep.call_args_list, [call(5), call(15), call(30)])
+        self.assertTrue(all(error.closed for error in errors))
+        self.assertEqual(self.log.getvalue().splitlines(), [
+            f'GET https://example.org/feed: HTTP {code} (retry {i}/3 in {delay}s)'
+            for i, (code, delay) in enumerate([(502, 5), (503, 15), (504, 30)], 1)
+        ])
+
+    def test_osv_read_only_post_reuses_query_after_rate_limit(self):
+        self.open.side_effect = [HTTPError(monitor.OSV_QUERY, 429, 'Busy', {}, None), self.response(b'{}')]
+        query = {'version': '1.2.3'}
+        self.assertEqual(monitor.request_json(monitor.OSV_QUERY, data=query, method='POST'), {})
+        self.sleep.assert_called_once_with(5)
+        self.assertEqual([json.loads(c.args[0].data) for c in self.open.call_args_list], [query, query])
+
+    def test_github_writes_are_never_retried(self):
+        api = monitor.GitHub('test-token')
+        for method, path in [('POST', '/issues'), ('POST', '/issues/1/comments'), ('PATCH', '/issues/1')]:
+            with self.subTest(method=method, path=path):
+                self.open.reset_mock()
+                endpoint = f'/repos/{REPO}{path}'
+                self.open.side_effect = HTTPError('https://api.github.com' + endpoint, 503, 'Busy', {}, None)
+                with self.assertRaises(monitor.RequestFailure) as caught:
+                    api.request(endpoint, method=method, data={'body': 'private-body'})
+                self.open.assert_called_once()
+                self.assertEqual(str(caught.exception), f'{method} https://api.github.com{endpoint}: HTTP 503')
+        self.sleep.assert_not_called()
+
+    def test_permanent_error_preserves_code_for_git_release_note_fallback(self):
+        url = 'https://example.org/notes.adoc'
+        self.open.side_effect = HTTPError(url, 404, 'Not Found', {}, None)
+        with self.assertRaises(monitor.RequestFailure) as caught:
+            monitor.request_text(url)
+        self.assertEqual(caught.exception.code, 404)
+        self.sleep.assert_not_called()
+
+    def test_timeout_reports_url_without_query_or_retry(self):
+        self.open.side_effect = TimeoutError('untrusted detail')
+        with self.assertRaises(monitor.RequestFailure) as caught:
+            monitor.request_json('https://example.org/index?token=private')
+        self.assertEqual(str(caught.exception), 'GET https://example.org/index: TimeoutError')
+        self.sleep.assert_not_called()
 
 
 class VersionMonitorTests(unittest.TestCase):

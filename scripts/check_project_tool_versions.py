@@ -422,7 +422,7 @@ def extra_evidence(tool, basis, releases):
     osv = definition.get('osv') or (['PyPI', definition['pypi']] if 'pypi' in definition else ['npm', definition['npm']] if 'npm' in definition else None)
     if osv and 'versions' in basis:
         for current in basis['versions']:
-            data = core.request_json('https://api.osv.dev/v1/query', data={'package': {'ecosystem': osv[0], 'name': osv[1]}, 'version': current}, method='POST')
+            data = core.request_json(core.OSV_QUERY, data={'package': {'ecosystem': osv[0], 'name': osv[1]}, 'version': current}, method='POST')
             if not isinstance(data, dict) or not isinstance(data.get('vulns', []), list):
                 raise ValueError('Invalid advisory response')
             for advisory in data.get('vulns', []):
@@ -525,7 +525,7 @@ def main():
             try:
                 result = checker(False)
             except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as exc:
-                result = {'tool': name, 'status': 'failed', 'error': str(exc), 'published': False}
+                result = core.failed_check(name, exc)
             results.append(result)
             if result['status'] in {'update_available', 'security_escalation'}:
                 pending.append((len(results) - 1, checker))
@@ -534,7 +534,7 @@ def main():
                 try:
                     results[index] = checker(True)
                 except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as exc:
-                    results[index] = {'tool': results[index]['tool'], 'status': 'failed', 'error': str(exc), 'published': False}
+                    results[index] = core.failed_check(results[index]['tool'], exc)
         failed = any(r['status'] == 'failed' for r in results)
         report = {'status': 'failed' if failed else 'ok', 'tools': sorted(results, key=lambda r: not r.get('security', False))}
     except (OSError, ValueError, KeyError, TypeError) as exc:
